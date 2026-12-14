@@ -71,6 +71,9 @@ Stand at your shelf with your phone. No app to install, just its browser. It eve
 - **A missing disc number and disc total** on multi-disc sets, taken from "Disc 1", "Disc 2" folder names, and only when the sibling discs run 1 to N.
 - **Second discs in a dated folder.** When an album's folder name is already taken, the Eversolo CD Ripper puts the next disc in a folder like `Album-20250824181140` instead of "Disc 2". FixMyRips matches each folder's track titles against the release on MusicBrainz and adds the right disc numbers. The folder names stay as they are. A dated folder that turns out to be a second copy of the same disc is pointed out instead, and left alone.
 
+- **Song titles for a disc the CD Ripper didn't recognise.** When the Eversolo can't find a disc online, it labels the songs "Track-01", "Track-02" and so on. Give the album its artist and album name and FixMyRips does the rest: it finds the album on MusicBrainz and adds the real song titles. It uses an edition only if it has exactly as many tracks as your rip, each within 3 seconds of your file's length; if two such editions disagree on the titles, it adds none. Titles you already have are never changed. FLAC only, for now.
+- **File names like `01 Track-01.flac`**, renamed to `01 Make It With You.flac`. Only when you tick it on the confirm screen. A cue sheet or playlist that lists the files by name is updated with them, and Undo renames everything back.
+
 - **One artist spelled two ways** ("Beatles" and "The Beatles"). You choose the spelling; only artist tags that exactly match the other spelling change, so guest credits ("feat.") stay as they are. FLAC only, for now.
 
 Every rule skips when it can't be sure, and says why. **A wrong tag is worse than a missing one.** Works on FLAC and MP3.
@@ -118,7 +121,7 @@ Once a day it checks for a new version. When one is out, an **Update available**
 ## What it never does
 
 - It never changes the music. Only the tags (the labels stored inside each file) change. Each file's audio is fingerprinted before and after a fix; if anything other than the tags changed, the file is put back straight away.
-- It never moves, renames or deletes a file or folder.
+- It never moves or deletes a file or folder. It renames files only when you tick **Also rename** on the confirm screen (placeholder names like `01 Track-01.flac`), and never renames a folder.
 - It never changes anything until you tap **Fix**, and it shows you every change first.
 - Every fix can be undone. **Undo history** puts the old tags back, one album at a time or a whole **Fix all** run with **Undo all**. The undo records are kept in `Download/FixMyRips/undo`, so they survive reinstalling the app. Don't delete that folder.
 - The only other files it writes go to `Download/FixMyRips` and the Download folder: the library list, a saved report, or a downloaded update.
@@ -220,6 +223,10 @@ An APK with a different signer did not come from here.
 ## What's new
 
 Newest first. Every version is also on the [releases page](https://github.com/malbers/fixmyrips/releases).
+
+**1.0.3** (13 December 2026)
+- **New: song titles for a disc the CD Ripper didn't recognise.** Instead of "Track-01", "Track-02"…, FixMyRips adds the real song titles from MusicBrainz, once the album has its artist and album name. It only uses an edition whose every track matches your rip's length within 3 seconds. On my own library it named all 20 songs of Bread's *Anthology of Bread*. FLAC for now.
+- **New: rename `01 Track-01.flac` to `01 Make It With You.flac`.** Optional, ticked on the confirm screen. A cue sheet that lists the files is updated too, and Undo puts the old names back.
 
 **1.0.2** (2 November 2026)
 - **New: Undo all.** A Fix all run can now be undone in one tap from Undo history, instead of album by album. (Fixes made with older versions still undo one album at a time.) Undo history also has a search box and a Newest / A-Z sort, so one album is easy to find in a long list.
