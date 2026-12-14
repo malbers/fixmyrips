@@ -13,10 +13,15 @@ final class TestFlac {
     private TestFlac() {}
 
     static File write(File f, int padding, String... comments) throws IOException {
+        return write(f, 180_000, padding, comments);
+    }
+
+    /** As {@link #write(File, int, String...)}, with a playing time of {@code ms}. */
+    static File write(File f, long ms, int padding, String... comments) throws IOException {
         List<Integer> types = new ArrayList<>();
         List<byte[]> blocks = new ArrayList<>();
         byte[] si = new byte[34];
-        long samples = 44100L * 180;
+        long samples = 44100L * ms / 1000;
         si[10] = 0x0A; si[11] = (byte) 0xC4; si[12] = 0x40; // 44100 Hz
         si[13] = (byte) (samples >> 32 & 0x0f);
         si[14] = (byte) (samples >> 24);
