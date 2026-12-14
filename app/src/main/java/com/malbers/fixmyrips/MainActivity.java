@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.AbsListView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -38,6 +39,7 @@ import com.malbers.fixmyrips.core.AlbumScanner;
 import com.malbers.fixmyrips.core.RipCheck;
 import com.malbers.fixmyrips.core.Text;
 import com.malbers.fixmyrips.core.TimestampDiscs;
+import com.malbers.fixmyrips.core.TitleLookup;
 import com.malbers.fixmyrips.core.UpdateCheck;
 import com.malbers.fixmyrips.core.UrlHttp;
 import com.malbers.fixmyrips.ui.ItemAdapter;
@@ -412,12 +414,18 @@ public class MainActivity extends Activity {
         final RipCheck.Result check;
         /** What the dated-folder check found for this album, or null. Kept so every re-plan uses it. */
         TimestampDiscs.Hint hint;
+        /** What the title lookup found for a "Track 01" album, or null. Kept so every re-plan uses it. */
+        TitleLookup.Found titles;
         FixPlanner.Plan plan;
 
         Row(Album album, RipCheck.Result check, FixPlanner.Plan plan) {
             this.album = album;
             this.check = check;
             this.plan = plan;
+        }
+
+        FixPlanner.Plan replan() {
+            return FixPlanner.plan(album, check, hint, titles);
         }
 
         String artist() {
@@ -477,7 +485,10 @@ public class MainActivity extends Activity {
             all.sort(Comparator.comparing(a -> a.dir.getPath().toLowerCase(Locale.ROOT)));
             planned = all.size();
             runOnUiThread(() -> bar.setMax(Math.max(1, all.size())));
-            RipCheck check = new RipCheck(new UrlHttp(BuildConfig.USER_AGENT));
+            // One client for both, so MusicBrainz's one-request-a-second limit holds across them.
+            UrlHttp http = new UrlHttp(BuildConfig.USER_AGENT);
+            RipCheck check = new RipCheck(http);
+            TitleLookup titleLookup = new TitleLookup(http);
             List<LibraryIndex.Entry> listed = new ArrayList<>();
             List<Row> made = new ArrayList<>();
             for (int i = 0; i < all.size() && !cancelled; i++) {
@@ -489,7 +500,10 @@ public class MainActivity extends Activity {
                     now.setText(a.dir.getName());
                 });
                 RipCheck.Result r = check.check(a);
-                Row row = new Row(a, r, FixPlanner.plan(a, r));
+                // Asks MusicBrainz only for albums labelled "Track 01"...; null for every other album.
+                TitleLookup.Found t = titleLookup.find(a, r);
+                Row row = new Row(a, r, FixPlanner.plan(a, r, null, t));
+                row.titles = t;
                 listed.add(LibraryIndex.entry(a, r, row.plan));
                 made.add(row);
                 runOnUiThread(() -> {
@@ -511,7 +525,7 @@ public class MainActivity extends Activity {
                     TimestampDiscs.Hint h = hints.get(row.album.dir);
                     if (h == null) continue;
                     row.hint = h;
-                    row.plan = FixPlanner.plan(row.album, row.check, h);
+                    row.plan = row.replan();
                     listed.set(i, LibraryIndex.entry(row.album, row.check, row.plan));
                 }
             }
@@ -585,10 +599,12 @@ public class MainActivity extends Activity {
                 case "DISCNUMBER": w = "disc number"; break;
                 case "DISCTOTAL": w = "disc total"; break;
                 case "ARTIST": case "ALBUMARTIST": case "ALBUM ARTIST": w = "artist name"; break;
+                case "TITLE": w = "track titles"; break;
                 default: w = c.key.toLowerCase(Locale.ROOT);
             }
             if (!what.contains(w)) what.add(w);
         }
+        if (!p.renames.isEmpty()) what.add("file names (optional)");
         return String.join(", ", what);
     }
 
@@ -687,8 +703,21 @@ public class MainActivity extends Activity {
                     + ". Changing tags can't bring back missing or damaged audio; rip those tracks from the CD again.", "can't fix", Ui.BAD, null, false, null).withWrap());
         }
         for (FixPlanner.Change c : r.plan.changes) {
-            adapter.add(new ItemAdapter.Item(c.file.getName(), plainKey(c.key) + ":  " + (c.from == null ? "none" : c.from) + "  →  " + c.to
+            adapter.add(new ItemAdapter.Item(c.file.getName(), plainKey(c.key) + ":  " + (c.from == null || c.from.isEmpty() ? "none" : c.from) + "  →  " + c.to
                     + "     (" + c.key + ")", "change", Ui.SUB, null, false, null));
+        }
+        if (!r.plan.renames.isEmpty()) {
+            adapter.add(new ItemAdapter.Item("The file names are placeholders (optional fix)",
+                    "The files are named " + r.plan.renames.get(0).from.getName() + " and so on instead of the song. File browsers, "
+                    + "computers and backups show the file name, not the tags. This renames each file to its track number and title. "
+                    + "It is a separate choice: you tick it on the next screen, and Undo renames the files back.", "optional", Ui.ACCENT, null, false, null).withWrap());
+            for (FixPlanner.Rename n : r.plan.renames) {
+                adapter.add(new ItemAdapter.Item(n.from.getName(), "File name:  →  " + n.to.getName(), "rename", Ui.SUB, null, false, null));
+            }
+            for (File l : r.plan.lists) {
+                adapter.add(new ItemAdapter.Item(l.getName(), "Also updated: it lists the tracks by file name, so the new names go in too.",
+                        "rename", Ui.SUB, null, false, null).withWrap());
+            }
         }
         for (String p : r.plan.notes) adapter.add(new ItemAdapter.Item("Left alone, on purpose", p, null, Ui.SUB, null, false, null).withWrap());
 
@@ -696,7 +725,7 @@ public class MainActivity extends Activity {
         String by = basisPlain(r.check);
         TextView n = Ui.text(this, (r.plan.fixable()
                 ? "Only the labels stored inside the files (their tags) change, never the music: each file's audio is "
-                    + "fingerprinted before and after. " + r.plan.files().size() + " files. You can undo this later."
+                    + "fingerprinted before and after. " + Math.max(r.plan.files().size(), r.plan.renames.size()) + " files. You can undo this later."
                 : "Nothing here can be fixed by changing tags.") + (by.isEmpty() ? "" : "\n" + by), 15, Ui.TEXT, false);
         n.setPadding(Ui.dp(this, 4), 0, 0, Ui.dp(this, 8));
         body.addView(n);
@@ -747,6 +776,15 @@ public class MainActivity extends Activity {
                 return new String[] {"The number of discs in the set is missing",
                         "The files don't say how many discs the set has. The other disc folders are all here (" + to
                         + " in total), so the fix adds " + to + "."};
+            case "TITLE": {
+                int n = 0;
+                for (FixPlanner.Change c : r.plan.changes) if (c.key.equals("TITLE")) n++;
+                return new String[] {"The song titles are missing",
+                        "The files are labelled \"Track 01\", \"Track 02\" and so on instead of the song names, which is what the CD ripper "
+                        + "writes when it can't find the disc online. MusicBrainz lists an edition of this album with exactly these "
+                        + files + " tracks, each within " + (TitleLookup.TOLERANCE_MS / 1000) + " seconds of your file's length, so the fix adds "
+                        + (n == 1 ? "the title" : "the " + n + " titles") + " it lists. Tracks that already have a real title keep it."};
+            }
             default:
                 return new String[] {plainKey(key), "This tag is set or corrected."};
         }
@@ -759,6 +797,7 @@ public class MainActivity extends Activity {
             case "DISCNUMBER": return "Disc number";
             case "DISCTOTAL": return "Discs in set";
             case "ARTIST": return "Artist";
+            case "TITLE": return "Title";
             case "ALBUMARTIST": case "ALBUM ARTIST": return "Album artist";
             default: return key;
         }
@@ -775,17 +814,20 @@ public class MainActivity extends Activity {
     // ---------- confirm, fix, report ----------
 
     private void confirmFix(List<Row> todo) {
-        int changes = 0, files = 0;
+        int changes = 0, files = 0, renames = 0;
+        FixPlanner.Rename example = null;
         for (Row r : todo) {
             changes += r.plan.changes.size();
             files += r.plan.files().size();
+            renames += r.plan.renames.size();
+            if (example == null && !r.plan.renames.isEmpty()) example = r.plan.renames.get(0);
         }
         LinearLayout body = card();
         int p = Ui.dp(this, 18);
         body.setPadding(p, p, p, p);
         body.addView(Ui.text(this, todo.size() == 1 ? "Fix " + label(todo.get(0)) + "?" : "Fix " + todo.size() + " albums?", 20, Ui.TEXT, true));
         TextView t = Ui.text(this, (todo.size() == 1 ? "" : names(todo) + "\n\n")
-                + changes + " tag changes in " + files + " files.\n\n"
+                + (changes > 0 ? changes + " tag changes in " + files + " files.\n\n" : "No tag changes.\n\n")
                 + "Only the tags change. Each file's music is fingerprinted before and after; if anything else changed, "
                 + "the file is put back straight away.\n\n"
                 + "Every fix is saved in Undo history, so you can put the old tags back later. "
@@ -795,12 +837,36 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(t);
         body.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        // Renaming files is its own permission: off until the owner ticks it.
+        CheckBox rename = new CheckBox(this);
+        Button fix = Ui.button(this, "Fix", true, null);
+        if (renames > 0) {
+            rename.setText("Also rename " + renames + (renames == 1 ? " file" : " files") + " to track number and title (e.g. "
+                    + example.from.getName() + " → " + example.to.getName() + "). Undo renames them back.");
+            rename.setTextSize(15);
+            rename.setTextColor(Ui.TEXT);
+            rename.setButtonTintList(ColorStateList.valueOf(Ui.ACCENT));
+            rename.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            rename.setOnCheckedChangeListener((b, on) -> fix.setEnabled(on || todoHasTagChanges(todo)));
+            body.addView(rename);
+        }
+        fix.setEnabled(todoHasTagChanges(todo));
+        fix.setOnClickListener(v -> {
+            // Without the renames, albums that only had renames on offer have nothing to do.
+            List<Row> go = new ArrayList<>();
+            for (Row r : todo) if (rename.isChecked() || !r.plan.changes.isEmpty()) go.add(r);
+            startFix(go, rename.isChecked());
+        });
         frame(Screen.CONFIRM, scanRoot.getPath(), body,
-                Ui.button(this, "Cancel", v -> showResults()),
-                Ui.button(this, "Fix", true, v -> startFix(todo)));
+                Ui.button(this, "Cancel", v -> showResults()), fix);
     }
 
-    private void startFix(List<Row> todo) {
+    private static boolean todoHasTagChanges(List<Row> todo) {
+        for (Row r : todo) if (!r.plan.changes.isEmpty()) return true;
+        return false;
+    }
+
+    private void startFix(List<Row> todo, boolean rename) {
         cancelled = false;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout body = Ui.column(this);
@@ -838,14 +904,15 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> count.setText((n + 1) + " of " + todo.size() + " · " + r.album.dir.getName()));
                 ItemAdapter.Item item;
                 try {
-                    Fixer.fix(r.plan, undoDir, System.currentTimeMillis(), run);
+                    FixPlanner.Plan p = rename ? r.plan : r.plan.withoutRenames();
+                    Fixer.fix(p, undoDir, System.currentTimeMillis(), run);
                     fixedRows.add(r);
-                    item = new ItemAdapter.Item(r.album.dir.getName(), describeChanges(r.plan), "Fixed", Ui.GOOD, null, false, null);
+                    item = new ItemAdapter.Item(r.album.dir.getName(), describeChanges(p).replace(" (optional)", ""), "Fixed", Ui.GOOD, null, false, null);
                 } catch (Exception e) {
                     failed.add(r.album.dir.getName() + ": " + e.getMessage());
                     item = new ItemAdapter.Item(r.album.dir.getName(), e.getMessage(), "Not fixed", Ui.BAD, null, false, null);
                 }
-                r.plan = FixPlanner.plan(r.album, r.check, r.hint);
+                r.plan = r.replan();
                 ItemAdapter.Item shown = item;
                 runOnUiThread(() -> {
                     log.add(shown);
@@ -994,7 +1061,7 @@ public class MainActivity extends Activity {
         int p = Ui.dp(this, 18);
         body.setPadding(p, p, p, p);
         body.addView(Ui.text(this, "Put the old tags back on " + album + "?", 20, Ui.TEXT, true));
-        TextView t = Ui.text(this, "Each file gets back exactly the tags it had before the fix. A file whose music has changed since "
+        TextView t = Ui.text(this, "Each file gets back exactly the tags (and name) it had before the fix. A file whose music has changed since "
                 + "(for example after a re-rip) is left alone.", 15, Ui.SUB, false);
         t.setPadding(0, Ui.dp(this, 10), 0, 0);
         body.addView(t);
@@ -1013,7 +1080,7 @@ public class MainActivity extends Activity {
                 String m = msg;
                 runOnUiThread(() -> {
                     if (m == null) {
-                        for (Row r : rows) if (r.album.dir.getPath().equals(albumPath)) r.plan = FixPlanner.plan(r.album, r.check, r.hint);
+                        for (Row r : rows) if (r.album.dir.getPath().equals(albumPath)) r.plan = r.replan();
                         showUndone(album, d == null ? null : d[2]);
                     } else {
                         t.setText("Couldn't undo everything: " + m + "\n\nThe undo record is kept.");
@@ -1200,7 +1267,7 @@ public class MainActivity extends Activity {
                 }
                 int ok = done;
                 runOnUiThread(() -> {
-                    for (Row r : rows) if (undonePaths.contains(r.album.dir.getPath())) r.plan = FixPlanner.plan(r.album, r.check, r.hint);
+                    for (Row r : rows) if (undonePaths.contains(r.album.dir.getPath())) r.plan = r.replan();
                     showUndoneAll(ok, failed);
                 });
             }, "undo-all").start();
@@ -1299,6 +1366,7 @@ public class MainActivity extends Activity {
             any = true;
             b.append("\n").append(r.artist() != null ? r.artist() + " / " : "").append(r.album.dir.getName()).append('\n');
             for (FixPlanner.Change c : r.plan.changes) b.append("  - ").append(c).append('\n');
+            for (FixPlanner.Rename n : r.plan.renames) b.append("  - (optional) ").append(n).append('\n');
         }
         if (!any) b.append("  none\n");
         b.append("\nLEFT ALONE\n");

@@ -38,6 +38,7 @@ public final class Fixer {
         JSONObject rec = new JSONObject();
         JSONArray entries = new JSONArray();
         List<FlacTags.Written> before = new ArrayList<>();
+        List<byte[]> listsBefore = new ArrayList<>();
         try {
             rec.put("album", plan.album.dir.getPath());
             rec.put("time", now);
@@ -54,6 +55,20 @@ public final class Fixer {
                 entries.put(entry);
             }
             rec.put("files", entries);
+            // F6: renames and the cue sheets/playlists they touch, so Undo can put the names back.
+            JSONArray renames = new JSONArray();
+            for (FixPlanner.Rename r : plan.renames) {
+                changes.put(r.toString());
+                renames.put(new JSONObject().put("from", r.from.getPath()).put("to", r.to.getPath()));
+            }
+            rec.put("renames", renames);
+            JSONArray lists = new JSONArray();
+            for (File l : plan.lists) {
+                byte[] b = Files.readAllBytes(l.toPath());
+                listsBefore.add(b);
+                lists.put(new JSONObject().put("path", l.getPath()).put("data", Base64.getEncoder().encodeToString(b)));
+            }
+            rec.put("lists", lists);
         } catch (JSONException e) {
             throw new IOException(e);
         }
@@ -63,13 +78,40 @@ public final class Fixer {
         writeAtomically(out, rec.toString());
 
         int done = 0;
+        List<FixPlanner.Rename> moved = new ArrayList<>();
+        int listsDone = 0;
         try {
             for (File f : files) {
                 List<String> tags = FixPlanner.apply(TagFiles.comments(f), plan.changes, f);
                 TagFiles.write(f, tags);
                 done++;
             }
+            for (FixPlanner.Rename r : plan.renames) {
+                if (r.to.exists()) throw new IOException(r.to.getName() + " already exists");
+                Files.move(r.from.toPath(), r.to.toPath());
+                moved.add(r);
+            }
+            for (int i = 0; i < plan.lists.size(); i++) {
+                String text = FixPlanner.strictUtf8(listsBefore.get(i));
+                if (text == null) throw new IOException(plan.lists.get(i).getName() + " can't be updated safely");
+                writeAtomically(plan.lists.get(i), FixPlanner.rewriteList(text, plan.renames));
+                listsDone++;
+            }
         } catch (IOException e) {
+            for (int i = 0; i < listsDone; i++) {
+                try {
+                    writeBytesAtomically(plan.lists.get(i), listsBefore.get(i));
+                } catch (IOException ignored) {
+                    // The record stays, so Undo can still be tried from the app.
+                }
+            }
+            for (int i = moved.size() - 1; i >= 0; i--) {
+                try {
+                    Files.move(moved.get(i).to.toPath(), moved.get(i).from.toPath());
+                } catch (IOException ignored) {
+                    // As above.
+                }
+            }
             for (int i = 0; i < done; i++) {
                 try {
                     TagFiles.undo(files.get(i), before.get(i).originalHeader, before.get(i).audioSha256);
@@ -77,7 +119,7 @@ public final class Fixer {
                     // The record stays, so Undo can still be tried from the app.
                 }
             }
-            if (done > 0) throw new IOException(e.getMessage() + "; the " + done + " files already changed were put back", e);
+            if (done > 0 || !moved.isEmpty()) throw new IOException(e.getMessage() + "; the files already changed were put back", e);
             //noinspection ResultOfMethodCallIgnored
             out.delete();
             throw e;
@@ -92,6 +134,21 @@ public final class Fixer {
             rec = new JSONObject(new String(Files.readAllBytes(record.toPath()), StandardCharsets.UTF_8));
             JSONArray files = rec.getJSONArray("files");
             List<String> failed = new ArrayList<>();
+            // Names first, so every file is back at the path its tags were saved under.
+            JSONArray renames = rec.optJSONArray("renames");
+            if (renames != null) {
+                for (int i = renames.length() - 1; i >= 0; i--) {
+                    File from = new File(renames.getJSONObject(i).getString("from"));
+                    File to = new File(renames.getJSONObject(i).getString("to"));
+                    if (from.exists()) continue; // already back
+                    try {
+                        if (!to.exists()) throw new IOException("not found");
+                        Files.move(to.toPath(), from.toPath());
+                    } catch (IOException ex) {
+                        failed.add(to.getName() + " (couldn't rename back: " + ex.getMessage() + ")");
+                    }
+                }
+            }
             for (int i = 0; i < files.length(); i++) {
                 JSONObject e = files.getJSONObject(i);
                 File f = new File(e.getString("path"));
@@ -102,6 +159,17 @@ public final class Fixer {
                     TagFiles.undo(f, header, e.getString("audio"));
                 } catch (IOException ex) {
                     failed.add(f.getName() + " (" + ex.getMessage() + ")");
+                }
+            }
+            JSONArray lists = rec.optJSONArray("lists");
+            if (lists != null) {
+                for (int i = 0; i < lists.length(); i++) {
+                    File l = new File(lists.getJSONObject(i).getString("path"));
+                    try {
+                        writeBytesAtomically(l, Base64.getDecoder().decode(lists.getJSONObject(i).getString("data")));
+                    } catch (IOException ex) {
+                        failed.add(l.getName() + " (" + ex.getMessage() + ")");
+                    }
                 }
             }
             if (!failed.isEmpty()) throw new IOException("not undone: " + String.join(", ", failed));
@@ -233,9 +301,13 @@ public final class Fixer {
     }
 
     private static void writeAtomically(File f, String text) throws IOException {
+        writeBytesAtomically(f, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void writeBytesAtomically(File f, byte[] bytes) throws IOException {
         File tmp = new File(f.getPath() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.write(bytes);
             out.getFD().sync();
         }
         Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);

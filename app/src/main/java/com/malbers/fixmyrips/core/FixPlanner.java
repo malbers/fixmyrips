@@ -2,6 +2,7 @@ package com.malbers.fixmyrips.core;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -49,6 +50,22 @@ public final class FixPlanner {
         }
     }
 
+    /** F6: one file's new name, in the same folder. */
+    public static final class Rename {
+        public final File from;
+        public final File to;
+
+        Rename(File from, File to) {
+            this.from = from;
+            this.to = to;
+        }
+
+        @Override
+        public String toString() {
+            return "rename " + from.getName() + " → " + to.getName();
+        }
+    }
+
     public static final class Plan {
         public final Album album;
         public final List<Change> changes;
@@ -56,16 +73,31 @@ public final class FixPlanner {
         public final List<String> notes;
         /** Problems only a re-rip fixes (from the rip check). */
         public final List<String> reRip;
+        /** F6 file renames. Applied only when the owner ticks them on the confirm screen. */
+        public final List<Rename> renames;
+        /** Cue sheets and playlists in the folder that name renamed files; rewritten along with the renames. */
+        public final List<File> lists;
 
         Plan(Album album, List<Change> changes, List<String> notes, List<String> reRip) {
+            this(album, changes, notes, reRip, new ArrayList<>(), new ArrayList<>());
+        }
+
+        Plan(Album album, List<Change> changes, List<String> notes, List<String> reRip, List<Rename> renames, List<File> lists) {
             this.album = album;
             this.changes = changes;
             this.notes = notes;
             this.reRip = reRip;
+            this.renames = renames;
+            this.lists = lists;
         }
 
         public boolean fixable() {
-            return !changes.isEmpty();
+            return !changes.isEmpty() || !renames.isEmpty();
+        }
+
+        /** The same plan with the file renames (and their cue/playlist edits) taken out. */
+        public Plan withoutRenames() {
+            return new Plan(album, changes, notes, reRip, new ArrayList<>(), new ArrayList<>());
         }
 
         /** Distinct files the plan touches. */
@@ -89,6 +121,14 @@ public final class FixPlanner {
      *             when MusicBrainz confirmed them, else a note that is shown as it is
      */
     public static Plan plan(Album album, RipCheck.Result check, TimestampDiscs.Hint hint) {
+        return plan(album, check, hint, null);
+    }
+
+    /**
+     * @param titles what {@link TitleLookup} found for an album labelled "Track 01"…, or null when it had
+     *               nothing to look up: the song titles (F5) and, from them, the file names (F6)
+     */
+    public static Plan plan(Album album, RipCheck.Result check, TimestampDiscs.Hint hint, TitleLookup.Found titles) {
         List<Change> changes = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         List<String> reRip = reRipProblems(check);
@@ -182,7 +222,108 @@ public final class FixPlanner {
                 notes.add("disc total left out: the other disc folders aren't all there");
             }
         }
-        return new Plan(album, changes, notes, reRip);
+
+        // F5: song titles where the files only say "Track 01".
+        String[] title = new String[audio.length];
+        for (int i = 0; i < audio.length; i++) title[i] = FlacTags.get(tags.get(i), "TITLE");
+        if (titles != null && titles.note != null) notes.add(titles.note);
+        if (titles != null && titles.titles != null && titles.titles.size() == audio.length) {
+            for (int i = 0; i < audio.length; i++) {
+                if (!TitleLookup.placeholder(title[i], i + 1)) continue;
+                changes.add(new Change(audio[i], "TITLE", title[i], titles.titles.get(i)));
+                title[i] = titles.titles.get(i);
+            }
+        }
+
+        // F6: file names that only say "Track-01", from the titles (the real ones now in place).
+        List<Rename> renames = new ArrayList<>();
+        List<File> lists = new ArrayList<>();
+        planRenames(album.dir, audio, info, title, renames, lists, notes);
+        return new Plan(album, changes, notes, reRip, renames, lists);
+    }
+
+    /** Cue sheets and playlists, which name the tracks' files. */
+    private static final Pattern LIST_FILE = Pattern.compile("(?i).*\\.(cue|m3u8?)$");
+
+    private static void planRenames(File dir, File[] audio, List<TrackInfo> info, String[] title,
+                                    List<Rename> renames, List<File> lists, List<String> notes) {
+        List<Rename> out = new ArrayList<>();
+        TreeSet<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (int i = 0; i < audio.length; i++) {
+            String n = audio[i].getName();
+            int dot = n.lastIndexOf('.');
+            String base = n.substring(0, dot), ext = n.substring(dot);
+            TrackInfo t = info.get(i);
+            Integer num = t.fileNumber != null ? t.fileNumber : t.track;
+            if (!TitleLookup.placeholder(base, num)) continue;
+            // Every placeholder name needs a real title and a number, or none is renamed: half-renamed albums sort oddly.
+            if (num == null || TitleLookup.placeholder(title[i], i + 1)) return;
+            String to = String.format(Locale.ROOT, audio.length > 99 ? "%03d %s%s" : "%02d %s%s", num, safeName(title[i]), ext);
+            if (to.equals(n)) continue;
+            out.add(new Rename(audio[i], new File(dir, to)));
+        }
+        if (out.isEmpty()) return;
+        for (Rename r : out) {
+            if (!names.add(r.to.getName()) || r.to.exists()) {
+                notes.add("file names left alone: " + r.to.getName() + " is already taken");
+                return;
+            }
+        }
+        File[] all = dir.listFiles(f -> f.isFile() && LIST_FILE.matcher(f.getName()).matches());
+        List<File> touched = new ArrayList<>();
+        if (all != null) {
+            Arrays.sort(all);
+            for (File f : all) {
+                String text;
+                try {
+                    text = strictUtf8(Files.readAllBytes(f.toPath()));
+                } catch (IOException e) {
+                    notes.add("file names left alone: " + f.getName() + " can't be read, and it names the files");
+                    return;
+                }
+                if (text == null) {
+                    notes.add("file names left alone: " + f.getName() + " isn't plain text the app can safely update");
+                    return;
+                }
+                if (!rewriteList(text, out).equals(text)) touched.add(f);
+            }
+        }
+        renames.addAll(out);
+        lists.addAll(touched);
+    }
+
+    /** A title made safe as a file name on the device's drives (no \ / : * ? " < > |, no trailing dot or space). */
+    static String safeName(String title) {
+        String s = title.replace(":", " -").replace('/', '-').replace('\\', '-').replace('"', '\'')
+                .replaceAll("[*?<>|\\p{Cntrl}]", "")
+                .replaceAll("\\s+", " ").trim();
+        if (s.length() > 120) s = s.substring(0, 120).trim();
+        while (s.endsWith(".") || s.endsWith(" ")) s = s.substring(0, s.length() - 1);
+        return s.isEmpty() ? "Track" : s;
+    }
+
+    /** The cue sheet or playlist with every renamed file's name changed: quoted ("Track-01.flac") or alone on a line. */
+    public static String rewriteList(String text, List<Rename> renames) {
+        String out = text;
+        for (Rename r : renames) {
+            String from = r.from.getName(), to = r.to.getName();
+            out = out.replace("\"" + from + "\"", "\"" + to + "\"");
+            out = Pattern.compile("(?m)^(\\s*)" + Pattern.quote(from) + "(\\s*)$").matcher(out)
+                    .replaceAll("$1" + Matcher.quoteReplacement(to) + "$2");
+        }
+        return out;
+    }
+
+    /** The bytes as UTF-8 text, or null when they aren't valid UTF-8 (a Latin-1 cue sheet would be damaged). */
+    static String strictUtf8(byte[] b) {
+        try {
+            return java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(b)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
+        }
     }
 
     /** Applies a plan's changes for one file to that file's current tags. */
