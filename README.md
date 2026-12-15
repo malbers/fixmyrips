@@ -36,6 +36,7 @@ Stand at your shelf with your phone. No app to install, just its browser. It eve
 - [Building from source](#building-from-source)
 - [Credits](#credits)
 - [Licence](#licence)
+- [My other apps](#my-other-apps)
 
 ## Check and fix your rips
 
@@ -276,4 +277,12 @@ You're welcome to use it, modify it, build on it and send improvements. If you r
 
 Contributions are welcome. Anything you submit to this repository is accepted under the same Apache 2.0 licence.
 
-Also from me: [EverSignal](https://github.com/malbers/eversignal) shows what your DMP-A6 is playing, all the way to the DAC, and whether it is bit-perfect. [AddMyCoverArt](https://github.com/malbers/addmycoverart) fills in missing album art on the same Eversolo rips. [EverEQ](https://github.com/malbers/evereq) turns your hearing test into an EQ for your Eversolo.
+## My other apps
+
+Free, and made for the same Eversolo:
+
+- 📊 **[EverSignal](https://github.com/malbers/eversignal): see what your Eversolo is really playing.** A now-playing screen for Eversolo streamers that shows the whole signal path, from the file to the output port, and tells you in plain words whether it's bit-perfect. It also measures each album's dynamic range and shows lyrics in time with the music. **[Get EverSignal](https://github.com/malbers/eversignal#download)**
+- 🖼️ **[AddMyCoverArt](https://github.com/malbers/addmycoverart): fill in the missing album art.** Finds the missing cover for every album in a folder and saves it next to your tracks, right on the Eversolo. It never changes your music, it only adds a `folder.jpg`. **[Get AddMyCoverArt](https://github.com/malbers/addmycoverart#download)**
+- 👂 **[EverEQ](https://github.com/malbers/evereq): tune your Eversolo to your hearing.** Type in your hearing test (audiogram) with the remote and EverEQ works out a Parametric EQ for it, walks you through entering it on the Eversolo's own EQ screen, then reads it back and tells you if every band landed. It only reads, it never changes anything on your player. **[Get EverEQ](https://github.com/malbers/evereq#download)**
+
+All of them install the same way as this one. And the videos that go with all four: **[youtube.com/@malbers](https://www.youtube.com/@malbers)**
