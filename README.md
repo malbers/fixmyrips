@@ -114,7 +114,7 @@ Rips with a blank disc where the cover should be? **[AddMyCoverArt](https://gith
 
 Ever wondered whether your music really reaches your DAC untouched? **[EverSignal](https://github.com/malbers/eversignal)** is a now-playing screen for the Eversolo DMP-A6 that shows the whole signal path, from the file to the output port, and tells you whether it's bit-perfect. Plus five pages of every stat the player reports. It only reads, it never writes. Same install as this one.
 
-### 🎧 Also from me: EverEQ
+### 👂 Also from me: EverEQ
 
 Had a hearing test? **[EverEQ](https://github.com/malbers/evereq)** turns your audiogram into a Parametric EQ for your Eversolo. You type in the chart with the remote, it works out the EQ, walks you through entering it on the Eversolo's own EQ screen, then reads it back and tells you whether every band landed. It only reads, it never changes anything on your player. Free, and it installs the same way.
 
